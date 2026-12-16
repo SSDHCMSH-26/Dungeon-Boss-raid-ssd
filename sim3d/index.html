@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>마네킹 시뮬레이터</title>
+<meta name="claude:search" content="3D 마네킹 사람을 움직여 보는 시뮬레이션 판. 조이스틱이나 키보드로 걷고 뛰고, 손 흔들기·박수·인사·춤·앉기 같은 동작과 웃음·슬픔·화남 같은 표정을 줄 수 있다. 여러 명을 추가해 자동 산책시키며 영상 촬영용 장면을 만든다. 마네킹, 3D 캐릭터 놀이판, 애니메이션 샌드박스.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9ebee,#16191d);--ink:light-dark(#15171a,#eef0f2);--pane:light-dark(rgba(255,255,255,.86),rgba(30,34,40,.86));--line:light-dark(#d3d7dc,#3a4048);--acc:#ff5a1f}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:15px/1.4 "Noto Sans KR",system-ui,sans-serif;-webkit-user-select:none;user-select:none;touch-action:none}
+canvas{display:block;position:fixed;inset:0;width:100%;height:100%}
+button{font:inherit;color:var(--ink);background:var(--pane);border:1px solid var(--line);border-radius:12px;min-height:44px;padding:0 12px;cursor:pointer;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+button:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+#top{position:fixed;top:10px;left:10px;right:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;pointer-events:none}
+#top>*{pointer-events:auto}
+h1{margin:0;font-size:20px;line-height:1.05;padding:8px 12px;background:var(--pane);border-radius:12px;border:1px solid var(--line)}
+h1 small{display:block;font-size:13px;font-weight:400;opacity:.7;margin-top:3px}
+.row{display:flex;flex-wrap:wrap;gap:6px}
+#faces{position:fixed;left:10px;right:10px;bottom:calc(150px + env(safe-area-inset-bottom));display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}
+#faces button{flex:none}
+#joy{position:fixed;left:18px;bottom:calc(18px + env(safe-area-inset-bottom));width:124px;height:124px;border-radius:50%;background:var(--pane);border:1px solid var(--line);touch-action:none}
+#knob{position:absolute;left:50%;top:50%;width:52px;height:52px;margin:-26px 0 0 -26px;border-radius:50%;background:var(--acc);box-shadow:0 3px 10px rgba(0,0,0,.25)}
+#acts{position:fixed;right:10px;bottom:calc(14px + env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;width:min(250px,calc(100vw - 170px))}
+#acts button{padding:0 4px;font-size:14px}
+#show{position:fixed;top:10px;right:10px;opacity:.55}
+#tip{position:fixed;left:50%;top:76px;transform:translateX(-50%);font-size:13px;padding:6px 10px;border-radius:10px;background:var(--pane);border:1px solid var(--line);white-space:nowrap;transition:opacity .6s}
+#load{position:fixed;inset:0;display:grid;place-items:center;font-size:17px}
+.hid #top,.hid #faces,.hid #joy,.hid #acts,.hid #tip{display:none}
+[hidden]{display:none!important}
+@media(max-width:520px){h1 small{display:none}h1{font-size:17px}#top button{min-height:40px;padding:0 9px;font-size:14px}#tip{top:auto;bottom:calc(196px + env(safe-area-inset-bottom));white-space:normal;text-align:center;width:90vw}}
+</style>
+</head>
+<body>
+<div id="load">3D 무대를 불러오는 중…</div>
+<div id="top">
+  <h1>마네킹 시뮬레이터<small>사람을 탭하면 선택돼요</small></h1>
+  <div class="row">
+    <button id="add">+ 사람</button>
+    <button id="del">− 삭제</button>
+    <button id="ai">자동 산책</button>
+    <button id="look">카메라 보기</button>
+    <button id="cam">카메라: 따라감</button>
+    <button id="hide">UI 숨김</button>
+  </div>
+</div>
+<div id="tip">드래그 = 카메라 회전 · 두 손가락/휠 = 확대 · 키보드 WASD·Shift·Space</div>
+<div id="faces"></div>
+<div id="joy"><div id="knob"></div></div>
+<div id="acts"></div>
+<button id="show" hidden>UI 보기</button>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+{
+const $=id=>document.getElementById(id);
+if(!window.THREE){$('load').textContent='3D 엔진을 불러오지 못했어요. 새로고침해 주세요.';throw 0}
+$('load').remove();
+
+/* ---------- 무대 ---------- */
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.outputEncoding=THREE.sRGBEncoding;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=.95;
+document.body.prepend(renderer.domElement);
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(45,1,.1,200);
+const hemi=new THREE.HemisphereLight(0xffffff,0x7a8088,.6);scene.add(hemi);
+const sun=new THREE.DirectionalLight(0xfff6ea,1.1);
+sun.position.set(5,9,6);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);
+Object.assign(sun.shadow.camera,{left:-12,right:12,top:12,bottom:-12,near:1,far:40});
+sun.shadow.bias=-.0005;scene.add(sun);scene.add(sun.target);
+const floorMat=new THREE.MeshStandardMaterial({color:0xdfe2e6,roughness:.95});
+const floor=new THREE.Mesh(new THREE.CircleGeometry(30,64),floorMat);
+floor.rotation.x=-Math.PI/2;floor.receiveShadow=true;scene.add(floor);
+const grid=new THREE.GridHelper(60,60,0xb9bec5,0xc9cdd2);grid.position.y=.002;scene.add(grid);
+
+function theme(){
+  const t=document.documentElement.dataset.theme;
+  const dark=t?t==='dark':matchMedia('(prefers-color-scheme: dark)').matches;
+  const bg=dark?0x16191d:0xe9ebee;
+  scene.background=new THREE.Color(bg);scene.fog=new THREE.Fog(bg,18,45);
+  floorMat.color.set(dark?0x2a2e34:0xc9cdd3);
+  grid.material.color&&grid.material.color.set(dark?0x3a4048:0xc4c8ce);
+  hemi.intensity=dark?.45:.6;
+}
+theme();
+new MutationObserver(theme).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',theme);
+
+/* ---------- 표정 ---------- */
+const FACES={
+  '기본':{eo:1,br:0,bt:0,mc:.15,mo:0,wk:0},
+  '웃음':{eo:.65,br:.4,bt:-.2,mc:.9,mo:.45,wk:0},
+  '슬픔':{eo:.7,br:.2,bt:-1,mc:-.7,mo:0,wk:0},
+  '화남':{eo:.9,br:-.6,bt:1,mc:-.5,mo:.15,wk:0},
+  '놀람':{eo:1.45,br:1,bt:-.2,mc:0,mo:.9,wk:0},
+  '윙크':{eo:1,br:.3,bt:0,mc:.7,mo:.1,wk:1},
+  '졸림':{eo:.22,br:-.2,bt:-.3,mc:0,mo:0,wk:0},
+  '무표정':{eo:.85,br:-.1,bt:0,mc:0,mo:0,wk:0}
+};
+function drawFace(ctx,f,skin,blink){
+  ctx.fillStyle=skin;ctx.fillRect(0,0,512,256);
+  const cx=128,ey=114,ex=27,ink='#3b3733';
+  ctx.fillStyle=ink;ctx.strokeStyle=ink;ctx.lineCap='round';
+  for(const s of[-1,1]){
+    let o=f.eo*(s>0?1-f.wk:1)*blink;
+    ctx.beginPath();
+    if(o<.12){ctx.lineWidth=3;ctx.moveTo(cx+s*ex-7,ey);ctx.quadraticCurveTo(cx+s*ex,ey+3,cx+s*ex+7,ey);ctx.stroke()}
+    else{ctx.ellipse(cx+s*ex,ey,6,Math.max(1,6.5*o),0,0,Math.PI*2);ctx.fill()}
+    const by=ey-16-f.br*6;
+    ctx.lineWidth=3.5;ctx.beginPath();
+    ctx.moveTo(cx+s*(ex-10),by+f.bt*4);ctx.lineTo(cx+s*(ex+10),by-f.bt*4);ctx.stroke();
+  }
+  ctx.globalAlpha=.25;ctx.lineWidth=2.5;ctx.beginPath();
+  ctx.moveTo(cx,ey+8);ctx.quadraticCurveTo(cx+4,ey+22,cx-2,ey+26);ctx.stroke();ctx.globalAlpha=1;
+  const my=ey+44,w=17-f.mo*5,c=f.mc*13;
+  ctx.beginPath();ctx.moveTo(cx-w,my-c*.3);
+  if(f.mo>.05){
+    ctx.quadraticCurveTo(cx,my+c-f.mo*7,cx+w,my-c*.3);
+    ctx.quadraticCurveTo(cx,my+c+f.mo*22,cx-w,my-c*.3);ctx.fill();
+  }else{ctx.lineWidth=3.5;ctx.quadraticCurveTo(cx,my+c,cx+w,my-c*.3);ctx.stroke()}
+}
+
+/* ---------- 마네킹 ---------- */
+const TONES=[0xd8cfc0,0xb9c3cc,0xd9b99b,0x9ea7a0,0xcfc6e0,0x8f8a84,0xe2c9c0];
+const mesh=(g,m)=>{const o=new THREE.Mesh(g,m);o.castShadow=o.receiveShadow=true;return o};
+const ball=(r,m)=>mesh(new THREE.SphereGeometry(r,22,16),m);
+function limb(len,r1,r2,m){const g=new THREE.Group(),c=mesh(new THREE.CylinderGeometry(r1,r2,len,18),m);c.position.y=-len/2;g.add(c);return g}
+function pose(){const a=()=>({sx:0,sz:.08,sy:0,el:-.12,tx:0,tz:.02,kn:0,ft:0});
+  return{hx:0,hy:0,hrx:0,hrz:0,sp:0,spy:0,spz:0,ch:0,nk:0,nky:0,hd:0,hdy:0,hdz:0,L:a(),R:a()}}
+function mix(a,b,k){for(const key in b){typeof b[key]==='object'?mix(a[key],b[key],k):a[key]+=(b[key]-a[key])*k}}
+const smooth=x=>x<0?0:x>1?1:x*x*(3-2*x);
+const bell=(t,d,e=.35)=>smooth(Math.min(t/e,(d-t)/e));
+
+const people=[];let sel=null,uid=0;
+class Man{
+  constructor(x,z){
+    this.id=++uid;
+    const tone=TONES[(this.id-1)%TONES.length];
+    const col=new THREE.Color(tone);
+    const M=new THREE.MeshStandardMaterial({color:col,roughness:.62,metalness:.03});
+    const J=new THREE.MeshStandardMaterial({color:col.clone().multiplyScalar(.8),roughness:.5});
+    const r=this.root=new THREE.Group();r.position.set(x,0,z);scene.add(r);
+    const P=this.p={};
+    P.hips=new THREE.Group();P.hips.position.y=.95;r.add(P.hips);
+    const pel=ball(.1,M);pel.scale.set(1.6,1,1.1);P.hips.add(pel);
+    P.spine=new THREE.Group();P.spine.position.y=.06;P.hips.add(P.spine);
+    const abd=mesh(new THREE.CylinderGeometry(.12,.14,.2,20),M);abd.position.y=.1;P.spine.add(abd);
+    P.chest=new THREE.Group();P.chest.position.y=.2;P.spine.add(P.chest);
+    const tor=mesh(new THREE.CylinderGeometry(.175,.13,.28,24),M);tor.scale.z=.62;tor.position.y=.13;P.chest.add(tor);
+    const cap=ball(.1,M);cap.scale.set(1.75,.5,.68);cap.position.y=.27;P.chest.add(cap);
+    P.neck=new THREE.Group();P.neck.position.y=.29;P.chest.add(P.neck);
+    const nm=mesh(new THREE.CylinderGeometry(.042,.05,.11,14),J);nm.position.y=.05;P.neck.add(nm);
+    P.head=new THREE.Group();P.head.position.y=.09;P.neck.add(P.head);
+    const cv=document.createElement('canvas');cv.width=512;cv.height=256;
+    this.ctx=cv.getContext('2d');this.tex=new THREE.CanvasTexture(cv);this.tex.encoding=THREE.sRGBEncoding;
+    this.skin='#'+col.getHexString();
+    const hm=ball(.1,new THREE.MeshStandardMaterial({map:this.tex,roughness:.6}));
+    hm.scale.set(1,1.2,1.08);hm.position.y=.11;P.head.add(hm);
+    for(const [k,s] of[['L',1],['R',-1]]){
+      const sh=new THREE.Group();sh.position.set(s*.2,.24,0);P.chest.add(sh);sh.add(ball(.055,J));
+      sh.add(limb(.28,.05,.04,M));
+      const el=new THREE.Group();el.position.y=-.28;sh.add(el);el.add(ball(.042,J));el.add(limb(.25,.04,.032,M));
+      const hd=ball(.045,M);hd.scale.set(.75,1.35,.5);hd.position.y=-.3;el.add(hd);
+      const th=new THREE.Group();th.position.set(s*.09,-.04,0);P.hips.add(th);th.add(ball(.075,J));
+      th.add(limb(.42,.075,.055,M));
+      const kn=new THREE.Group();kn.position.y=-.42;th.add(kn);kn.add(ball(.055,J));kn.add(limb(.42,.055,.04,M));
+      const an=new THREE.Group();an.position.y=-.42;kn.add(an);
+      const ft=mesh(new THREE.BoxGeometry(.085,.06,.22),M);ft.position.set(0,-.035,.05);an.add(ft);
+      P[k]={sh,el,th,kn,an,s};
+    }
+    this.stool=mesh(new THREE.CylinderGeometry(.2,.22,.46,24),new THREE.MeshStandardMaterial({color:0x7b8189,roughness:.7}));
+    this.stool.position.set(0,.23,-.1);this.stool.visible=false;r.add(this.stool);
+    this.ring=new THREE.Mesh(new THREE.RingGeometry(.38,.46,40),new THREE.MeshBasicMaterial({color:0xff5a1f,transparent:true,opacity:.9}));
+    this.ring.rotation.x=-Math.PI/2;this.ring.position.y=.01;this.ring.visible=false;r.add(this.ring);
+    r.traverse(o=>o.userData.man=this);
+    Object.assign(this,{yaw:Math.random()*6.28,speed:0,phase:0,y:0,vy:0,act:null,sit:false,ai:false,look:false,
+      cur:pose(),face:{...FACES['기본']},faceT:FACES['기본'],blinkT:2+Math.random()*3,blink:1,lastFace:'',
+      wander:{x,z,wait:1},ctlX:0,ctlZ:0,run:false});
+    people.push(this);
+  }
+  setFace(n){this.faceT=FACES[n]}
+  doAct(n){
+    if(n==='점프'){if(this.y<=0&&!this.sit){this.vy=4.3;this.y=.001}return}
+    if(n==='앉기'){this.sit=!this.sit;this.act=null;return}
+    this.sit=false;this.act={n,t:0,d:{'손흔들기':2.6,'박수':2.4,'인사':2.2,'가리키기':2.5,'만세':2.2,'춤':6}[n]};
+  }
+  update(dt,t){
+    // 자동 산책
+    if(this.ai){
+      const w=this.wander;
+      if(w.wait>0){w.wait-=dt;this.ctlX=this.ctlZ=0;
+        if(w.wait<=0){const a=Math.random()*6.28,d=2+Math.random()*7;w.x=Math.cos(a)*d;w.z=Math.sin(a)*d;this.run=Math.random()<.2;}}
+      else{const dx=w.x-this.root.position.x,dz=w.z-this.root.position.z,d=Math.hypot(dx,dz);
+        if(d<.4){w.wait=1+Math.random()*3;this.ctlX=this.ctlZ=0;
+          if(Math.random()<.4)this.doAct(['손흔들기','박수','인사','가리키기','만세','춤'][Math.random()*6|0]);
+          if(Math.random()<.5)this.setFace(Object.keys(FACES)[Math.random()*8|0]);}
+        else{this.ctlX=dx/d;this.ctlZ=dz/d}}
+    }
+    const mag=Math.min(1,Math.hypot(this.ctlX,this.ctlZ));
+    if(mag>.1&&this.sit)this.sit=false;
+    if(mag>.1&&this.act&&this.act.n!=='손흔들기'&&this.act.n!=='가리키기')this.act=null;
+    const want=this.sit?0:mag*(this.run?3.4:1.45);
+    this.speed+=(want-this.speed)*Math.min(1,dt*6);
+    if(mag>.1){const ty=Math.atan2(this.ctlX,this.ctlZ);let d=ty-this.yaw;d=Math.atan2(Math.sin(d),Math.cos(d));this.yaw+=d*Math.min(1,dt*9)}
+    const R=this.root;
+    R.position.x+=Math.sin(this.yaw)*this.speed*dt;R.position.z+=Math.cos(this.yaw)*this.speed*dt;
+    const rr=Math.hypot(R.position.x,R.position.z);if(rr>26){R.position.x*=26/rr;R.position.z*=26/rr}
+    if(this.y>0||this.vy>0){this.vy-=9.8*dt;this.y+=this.vy*dt;if(this.y<=0){this.y=0;this.vy=0}}
+    R.position.y=this.y;R.rotation.y=this.yaw;
+    const runK=smooth((this.speed-1.45)/1.9),walkK=Math.min(1,this.speed/1.45);
+    this.phase+=dt*this.speed*(4.3-1.6*runK);
+    const ph=this.phase,a=walkK*(1+.6*runK);
+    // 목표 자세
+    const T=pose();
+    T.hy=Math.sin(t*1.7)*.004-Math.abs(Math.cos(ph))*.035*a+.012*a-.05*runK;
+    T.ch=Math.sin(t*1.7)*.015;T.sp=.04*a+.22*runK;T.nk=-.1*runK;
+    T.spy=Math.sin(ph)*.12*a;T.hrz=Math.cos(ph)*.03*a;
+    for(const [k,s] of[['L',0],['R',Math.PI]]){
+      const q=T[k],p=ph+s;
+      q.tx=-Math.sin(p)*.5*a-.15*runK;q.kn=a*(.08+.65*Math.max(0,Math.cos(p)))+.35*runK*Math.max(0,Math.cos(p));
+      q.ft=-.15*a*Math.max(0,-Math.sin(p));
+      q.sx=Math.sin(p)*.45*a;q.el=-.12-.35*a-.9*runK;q.sz=.08+.05*runK;
+    }
+    if(this.y>0){const w=1;for(const k of['L','R']){T[k].tx=-.55;T[k].kn=1;T[k].sz=.7;T[k].el=-.5}T.L.tx=-.75;T.sp=.15;}
+    if(this.sit){T.hy=-.42;T.sp=-.04;for(const k of['L','R']){Object.assign(T[k],{tx:-1.55,kn:1.6,ft:.05,tz:.05,sx:-.75,el:-.55,sz:.05})}}
+    this.stool.visible=this.sit;
+    if(this.act){const A=this.act;A.t+=dt;const tt=A.t,k=bell(tt,A.d);
+      const Q=JSON.parse(JSON.stringify(T));
+      switch(A.n){
+        case'손흔들기':Object.assign(Q.R,{sz:2.55+Math.sin(tt*10)*.28,sx:-.15,el:-.55});Q.hdz=-.1;break;
+        case'박수':{const c=.5+.5*Math.sin(tt*15);for(const x of['L','R'])Object.assign(Q[x],{sx:-1.2,sz:-.08-.32*c,el:-1,sy:0});Q.hd=.1;break}
+        case'인사':Q.sp=.85;Q.nk=.25;for(const x of['L','R'])Object.assign(Q[x],{sx:-.2,el:-.1});break;
+        case'가리키기':Object.assign(Q.R,{sx:-1.5,sz:.05,el:-.02});Q.nky=-.15;break;
+        case'만세':{const b=Math.sin(tt*6);for(const x of['L','R'])Object.assign(Q[x],{sz:2.75,el:-.15});Q.hy+=.01*b;Q.hd=-.25;Q.nk=-.1;break}
+        case'춤':{const b=tt*6.5;Q.hx=Math.sin(b)*.07;Q.hy+=-Math.abs(Math.sin(b))*.07;Q.spz=Math.sin(b)*.12;Q.hdz=-Math.sin(b)*.15;
+          Q.L.sz=1.7+Math.sin(b)*.8;Q.R.sz=1.7-Math.sin(b)*.8;Q.L.el=Q.R.el=-1.1;Q.L.sx=Q.R.sx=-.3;
+          Q.L.kn=.25+.25*Math.max(0,Math.sin(b));Q.R.kn=.25+.25*Math.max(0,-Math.sin(b));Q.L.tx=-Q.L.kn/2;Q.R.tx=-Q.R.kn/2;break}
+      }
+      mix(T,Q,k);if(tt>=A.d)this.act=null;
+    }
+    // 카메라 쳐다보기
+    if(this.look&&!(this.act&&this.act.n==='인사')){
+      const dx=camera.position.x-R.position.x,dz=camera.position.z-R.position.z;
+      let d=Math.atan2(dx,dz)-this.yaw;d=Math.atan2(Math.sin(d),Math.cos(d));d=Math.max(-1.3,Math.min(1.3,d));
+      T.nky+=d*.45;T.hdy+=d*.55;T.spy+=d*.12;
+      const dy=camera.position.y-(R.position.y+1.6),h=Math.hypot(dx,dz);T.hd+=-Math.max(-.4,Math.min(.4,Math.atan2(dy,h)))*.8;
+    }
+    mix(this.cur,T,Math.min(1,dt*16));
+    this.apply(this.cur);
+    // 표정
+    this.blinkT-=dt;if(this.blinkT<0){this.blink=Math.max(0,this.blink-dt*14);if(this.blink===0)this.blinkT=2+Math.random()*4}
+    else this.blink=Math.min(1,this.blink+dt*12);
+    mix(this.face,this.faceT,Math.min(1,dt*10));
+    const key=Object.values(this.face).map(v=>v.toFixed(2)).join()+this.blink.toFixed(2);
+    if(key!==this.lastFace){this.lastFace=key;drawFace(this.ctx,this.face,this.skin,this.blink);this.tex.needsUpdate=true}
+  }
+  apply(c){const P=this.p;
+    P.hips.position.set(c.hx,.95+c.hy,0);P.hips.rotation.set(c.hrx,0,c.hrz);
+    P.spine.rotation.set(c.sp,c.spy,c.spz);P.chest.rotation.x=c.ch;
+    P.neck.rotation.set(c.nk,c.nky,0);P.head.rotation.set(c.hd,c.hdy,c.hdz);
+    for(const k of['L','R']){const j=P[k],a=c[k],s=j.s;
+      j.sh.rotation.set(a.sx,s*a.sy,s*a.sz);j.el.rotation.x=a.el;
+      j.th.rotation.set(a.tx,0,s*a.tz);j.kn.rotation.x=a.kn;j.an.rotation.x=a.ft}
+  }
+  remove(){scene.remove(this.root);people.splice(people.indexOf(this),1)}
+}
+
+/* ---------- UI ---------- */
+const ACTS=['점프','손흔들기','박수','인사','가리키기','만세','춤','앉기','달리기'];
+$('acts').innerHTML=ACTS.map((n,i)=>`<button data-a="${n}" id="a${i}">${n}</button>`).join('');
+$('faces').innerHTML=Object.keys(FACES).map(n=>`<button data-f="${n}">${n}</button>`).join('');
+function select(m){if(sel)sel.ring.visible=false;sel=m;if(m)m.ring.visible=true;refresh()}
+function refresh(){
+  if(!sel)return;
+  $('ai').classList.toggle('on',sel.ai);$('look').classList.toggle('on',sel.look);
+  document.querySelector('[data-a=달리기]').classList.toggle('on',sel.run);
+  document.querySelector('[data-a=앉기]').classList.toggle('on',sel.sit);
+  for(const b of document.querySelectorAll('[data-f]'))b.classList.toggle('on',FACES[b.dataset.f]===sel.faceT);
+  $('del').disabled=people.length<2;
+}
+$('acts').addEventListener('click',e=>{const n=e.target.dataset.a;if(!n||!sel)return;
+  if(n==='달리기')sel.run=!sel.run;else sel.doAct(n);refresh()});
+$('faces').addEventListener('click',e=>{const n=e.target.dataset.f;if(n&&sel){sel.setFace(n);refresh()}});
+$('add').onclick=()=>{const a=Math.random()*6.28,o=sel?sel.root.position:{x:0,z:0};
+  const m=new Man(o.x+Math.cos(a)*1.6,o.z+Math.sin(a)*1.6);m.yaw=sel?sel.yaw:0;select(m)};
+$('del').onclick=()=>{if(people.length<2)return;sel.remove();select(people[people.length-1])};
+$('ai').onclick=()=>{sel.ai=!sel.ai;sel.ctlX=sel.ctlZ=0;sel.wander.wait=.2;refresh()};
+$('look').onclick=()=>{sel.look=!sel.look;refresh()};
+let follow=true;
+$('cam').onclick=()=>{follow=!follow;$('cam').textContent='카메라: '+(follow?'따라감':'고정')};
+$('hide').onclick=()=>{document.body.classList.add('hid');$('show').hidden=false};
+$('show').onclick=()=>{document.body.classList.remove('hid');$('show').hidden=true};
+setTimeout(()=>$('tip').style.opacity=0,7000);
+
+/* ---------- 입력 ---------- */
+let joyX=0,joyY=0,joyId=null;const joy=$('joy'),knob=$('knob');
+function joyMove(e){const r=joy.getBoundingClientRect();let x=(e.clientX-r.left-r.width/2)/(r.width/2),y=(e.clientY-r.top-r.height/2)/(r.height/2);
+  const l=Math.hypot(x,y);if(l>1){x/=l;y/=l}joyX=x;joyY=y;knob.style.transform=`translate(${x*36}px,${y*36}px)`}
+joy.addEventListener('pointerdown',e=>{joyId=e.pointerId;joy.setPointerCapture(e.pointerId);joyMove(e)});
+joy.addEventListener('pointermove',e=>{if(e.pointerId===joyId)joyMove(e)});
+const joyEnd=e=>{if(e.pointerId!==joyId)return;joyId=null;joyX=joyY=0;knob.style.transform=''};
+joy.addEventListener('pointerup',joyEnd);joy.addEventListener('pointercancel',joyEnd);
+
+const keys={};
+addEventListener('keydown',e=>{keys[e.code]=true;if(!sel)return;
+  if(e.code==='Space'){sel.doAct('점프');e.preventDefault()}
+  if(e.code==='ShiftLeft'||e.code==='ShiftRight'){sel.run=true;refresh()}
+  const n=+e.key;if(n>=1&&n<=8){sel.doAct(ACTS[n-1]);refresh()}});
+addEventListener('keyup',e=>{keys[e.code]=false;if(sel&&e.code.startsWith('Shift')){sel.run=false;refresh()}});
+
+const orb={yaw:.5,pitch:.32,dist:6.5,tx:0,ty:1,tz:0};
+const ptrs=new Map();let pinch0=0,downAt=null;
+const cv=renderer.domElement;
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  downAt={x:e.clientX,y:e.clientY,t:performance.now()};
+  if(ptrs.size===2){const [a,b]=[...ptrs.values()];pinch0=Math.hypot(a.x-b.x,a.y-b.y)}});
+cv.addEventListener('pointermove',e=>{const p=ptrs.get(e.pointerId);if(!p)return;
+  if(ptrs.size===1){orb.yaw-=(e.clientX-p.x)*.008;orb.pitch=Math.max(.03,Math.min(1.45,orb.pitch+(e.clientY-p.y)*.006))}
+  p.x=e.clientX;p.y=e.clientY;
+  if(ptrs.size===2){const [a,b]=[...ptrs.values()],d=Math.hypot(a.x-b.x,a.y-b.y);if(pinch0){orb.dist=Math.max(1.5,Math.min(25,orb.dist*pinch0/d))}pinch0=d}});
+const ray=new THREE.Raycaster(),v2=new THREE.Vector2();
+function ptrEnd(e){if(!ptrs.has(e.pointerId))return;ptrs.delete(e.pointerId);pinch0=0;
+  if(downAt&&ptrs.size===0&&Math.hypot(e.clientX-downAt.x,e.clientY-downAt.y)<8&&performance.now()-downAt.t<400){
+    v2.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);ray.setFromCamera(v2,camera);
+    const hit=ray.intersectObjects(people.map(m=>m.root),true).find(h=>h.object.visible&&h.object.userData.man&&h.object!==h.object.userData.man.ring);
+    if(hit)select(hit.object.userData.man)}
+  if(ptrs.size===0)downAt=null}
+cv.addEventListener('pointerup',ptrEnd);cv.addEventListener('pointercancel',ptrEnd);
+cv.addEventListener('wheel',e=>{orb.dist=Math.max(1.5,Math.min(25,orb.dist*(1+e.deltaY*.001)));e.preventDefault()},{passive:false});
+
+/* ---------- 루프 ---------- */
+function resize(){renderer.setSize(innerWidth,innerHeight,false);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+select(new Man(0,0));sel.yaw=.5;
+let last=performance.now(),time=0;
+function loop(now){
+  const dt=Math.min(.05,(now-last)/1000);last=now;time+=dt;
+  if(sel&&!sel.ai){
+    let jx=joyX,jy=joyY;
+    if(keys.KeyW||keys.ArrowUp)jy-=1;if(keys.KeyS||keys.ArrowDown)jy+=1;
+    if(keys.KeyA||keys.ArrowLeft)jx-=1;if(keys.KeyD||keys.ArrowRight)jx+=1;
+    const l=Math.hypot(jx,jy);if(l>1){jx/=l;jy/=l}
+    const s=Math.sin(orb.yaw),c=Math.cos(orb.yaw);
+    sel.ctlX=-s*-jy+c*jx;sel.ctlZ=-c*-jy-s*jx;
+  }
+  for(const m of people)m.update(dt,time);
+  // 서로 겹치지 않게
+  for(let i=0;i<people.length;i++)for(let j=i+1;j<people.length;j++){
+    const a=people[i].root.position,b=people[j].root.position,dx=b.x-a.x,dz=b.z-a.z,d=Math.hypot(dx,dz)||.001;
+    if(d<.6){const p=(.6-d)/2;a.x-=dx/d*p;a.z-=dz/d*p;b.x+=dx/d*p;b.z+=dz/d*p}}
+  if(sel&&follow){const p=sel.root.position,k=Math.min(1,dt*5);orb.tx+=(p.x-orb.tx)*k;orb.tz+=(p.z-orb.tz)*k;orb.ty+=(p.y+1-orb.ty)*k}
+  camera.position.set(orb.tx+Math.sin(orb.yaw)*Math.cos(orb.pitch)*orb.dist,orb.ty+Math.sin(orb.pitch)*orb.dist,orb.tz+Math.cos(orb.yaw)*Math.cos(orb.pitch)*orb.dist);
+  camera.lookAt(orb.tx,orb.ty,orb.tz);
+  sun.position.set(orb.tx+5,9,orb.tz+6);sun.target.position.set(orb.tx,0,orb.tz);
+  renderer.render(scene,camera);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
